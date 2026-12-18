@@ -88,9 +88,9 @@ export function DataTable({ columns, rows, rowKey = (row) => row._id, empty = 'N
           </tr>
         </thead>
         <tbody>
-          {rows.map((row) => (
+          {rows.map((row, index) => (
             <tr
-              key={rowKey(row)}
+              key={rowKey(row, index)}
               onClick={onRowClick ? () => onRowClick(row) : undefined}
               className={`border-b border-line/70 last:border-0 ${onRowClick ? 'cursor-pointer hover:bg-canvas' : 'hover:bg-canvas/60'}`}
             >
