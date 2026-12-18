@@ -34,6 +34,7 @@ const purchaseOrderSchema = new mongoose.Schema(
       index: true,
     },
     reconciliationStale: { type: Boolean, default: true, index: true },
+    lastReconciledAt: { type: Date },
     notes: { type: String, trim: true },
   },
   { timestamps: true },
