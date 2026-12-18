@@ -18,4 +18,10 @@ describe('API shell', () => {
     expect(response.status).toBe(404);
     expect(response.body.success).toBe(false);
   });
+
+  it('protects business endpoints without a session cookie', async () => {
+    const response = await request(app).get('/api/v1/suppliers');
+    expect(response.status).toBe(401);
+    expect(response.body).toMatchObject({ success: false, message: 'Authentication required' });
+  });
 });

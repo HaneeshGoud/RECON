@@ -7,6 +7,12 @@ import { env } from './config/environment.js';
 import { sendSuccess } from './utils/ApiResponse.js';
 import { errorHandler } from './middleware/errorHandler.js';
 import { notFound } from './middleware/notFound.js';
+import authRoutes from './routes/auth.routes.js';
+import supplierRoutes from './routes/supplier.routes.js';
+import purchaseOrderRoutes from './routes/purchaseOrder.routes.js';
+import deliveryRoutes from './routes/delivery.routes.js';
+import invoiceRoutes from './routes/invoice.routes.js';
+import activityRoutes from './routes/activity.routes.js';
 
 const app = express();
 
@@ -32,6 +38,13 @@ app.use('/api/v1', apiLimiter);
 app.get('/api/v1/health', (req, res) => {
   sendSuccess(res, { message: 'RECON API is running', data: { status: 'ok' } });
 });
+
+app.use('/api/v1/auth', authRoutes);
+app.use('/api/v1/suppliers', supplierRoutes);
+app.use('/api/v1/purchase-orders', purchaseOrderRoutes);
+app.use('/api/v1/deliveries', deliveryRoutes);
+app.use('/api/v1/invoices', invoiceRoutes);
+app.use('/api/v1/activity', activityRoutes);
 
 app.use(notFound);
 app.use(errorHandler);
