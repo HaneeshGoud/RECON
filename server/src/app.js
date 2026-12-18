@@ -15,6 +15,7 @@ import invoiceRoutes from './routes/invoice.routes.js';
 import activityRoutes from './routes/activity.routes.js';
 import discrepancyRoutes from './routes/discrepancy.routes.js';
 import reconciliationRoutes from './routes/reconciliation.routes.js';
+import dashboardRoutes from './routes/dashboard.routes.js';
 
 const app = express();
 
@@ -49,6 +50,7 @@ app.use('/api/v1/invoices', invoiceRoutes);
 app.use('/api/v1/activity', activityRoutes);
 app.use('/api/v1/discrepancies', discrepancyRoutes);
 app.use('/api/v1/reconciliation', reconciliationRoutes);
+app.use('/api/v1/dashboard', dashboardRoutes);
 
 app.use(notFound);
 app.use(errorHandler);
