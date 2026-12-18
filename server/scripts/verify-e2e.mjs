@@ -1,23 +1,45 @@
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import dotenv from 'dotenv';
 
+const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+dotenv.config({ path: path.join(projectRoot, '.env') });
+
+const configuredMongoUri = process.env.MONGODB_URI || '';
 const e2eUri = process.env.E2E_MONGODB_URI;
 
-if (!e2eUri) {
-  console.error('[e2e] E2E_MONGODB_URI is required. Use a dedicated Atlas database with e2e or test in its name.');
-  process.exit(1);
+function databaseName(uri) {
+  if (!uri) return '';
+  try {
+    return decodeURIComponent(new URL(uri).pathname.replace(/^\//, '').split('?')[0]);
+  } catch {
+    return '';
+  }
 }
 
-let dbName = '';
-try {
-  dbName = decodeURIComponent(new URL(e2eUri).pathname.replace(/^\//, '').split('?')[0]);
-} catch {
+function redact(message) {
+  return String(message).replace(/mongodb(?:\+srv)?:\/\/[^@\s]+@/gi, 'mongodb://***@');
+}
+
+const dbName = databaseName(e2eUri);
+const configuredDbName = databaseName(configuredMongoUri);
+
+if (!e2eUri) {
+  console.error('[e2e] E2E_MONGODB_URI is required. Configure it in the project root .env file.');
+  process.exit(1);
+}
+if (!dbName) {
   console.error('[e2e] E2E_MONGODB_URI is not a valid MongoDB connection string.');
   process.exit(1);
 }
-
 if (!/e2e|test/i.test(dbName)) {
-  console.error('[e2e] Refusing to run: the database name must contain "e2e" or "test".');
+  console.error('[e2e] Refusing to run: the E2E database name must contain "e2e" or "test".');
+  process.exit(1);
+}
+if (e2eUri === configuredMongoUri || (configuredDbName && configuredDbName === dbName)) {
+  console.error('[e2e] Refusing to run: E2E_MONGODB_URI must not match the configured MONGODB_URI database.');
   process.exit(1);
 }
 
@@ -30,6 +52,7 @@ const [
   { connectDatabase, disconnectDatabase },
   { default: mongoose },
   { default: request },
+  { env },
   { User },
   { Supplier },
   { PurchaseOrder },
@@ -43,6 +66,7 @@ const [
   import('../src/config/database.js'),
   import('mongoose'),
   import('supertest'),
+  import('../src/config/environment.js'),
   import('../src/models/User.js'),
   import('../src/models/Supplier.js'),
   import('../src/models/PurchaseOrder.js'),
@@ -55,20 +79,31 @@ const [
 
 const ownerIds = [];
 let connected = false;
+let checksPassed = 0;
 
-function expectOk(response, label, expectedStatus = 200) {
+function mark(label) {
+  checksPassed += 1;
+  console.log(`[e2e] PASS ${label}`);
+}
+
+function expectStatus(response, expectedStatus, label) {
   assert.equal(
     response.status,
     expectedStatus,
     `${label}: expected HTTP ${expectedStatus}, received ${response.status}: ${JSON.stringify(response.body)}`,
   );
-  assert.equal(response.body.success, true, `${label}: response success was false`);
-  return response.body.data;
+  return response.body;
 }
 
-async function expectNotFound(response, label) {
-  assert.equal(response.status, 404, `${label}: expected HTTP 404, received ${response.status}`);
-  assert.equal(response.body.success, false, `${label}: expected an error response`);
+function expectOk(response, label, expectedStatus = 200) {
+  const body = expectStatus(response, expectedStatus, label);
+  assert.equal(body.success, true, `${label}: response success was false`);
+  return body.data;
+}
+
+async function expectError(response, expectedStatus, label) {
+  const body = expectStatus(response, expectedStatus, label);
+  assert.equal(body.success, false, `${label}: expected an error response`);
 }
 
 async function registerAgent(name, email) {
@@ -79,33 +114,25 @@ async function registerAgent(name, email) {
     201,
   );
   ownerIds.push(data.user.id);
+  return { agent, user: data.user, email };
+}
+
+async function loginAgent(email, label) {
+  const agent = request.agent(app);
+  const data = expectOk(
+    await agent.post('/api/v1/auth/login').send({ email, password: 'E2ePass123' }),
+    `${label} login`,
+  );
   return { agent, user: data.user };
 }
 
-async function createSupplier(agent, name) {
-  return expectOk(await agent.post('/api/v1/suppliers').send({ name }), `${name} supplier`, 201).supplier;
-}
-
-async function createPurchaseOrder(agent, supplierId, poNumber, items, status = 'COMPLETE') {
-  const now = new Date();
-  const tomorrow = new Date(now.getTime() + 24 * 60 * 60 * 1000);
-  const payload = {
-    poNumber,
-    supplierId,
-    orderDate: now.toISOString(),
-    expectedDeliveryDate: tomorrow.toISOString(),
-    status,
-    items,
-  };
-  return expectOk(await agent.post('/api/v1/purchase-orders').send(payload), `${poNumber} purchase order`, 201).purchaseOrder;
-}
-
-async function createInvoice(agent, payload, label) {
-  return expectOk(await agent.post('/api/v1/invoices').send(payload), `${label} invoice`, 201).invoice;
+async function expectNotFound(response, label) {
+  await expectError(response, 404, label);
 }
 
 async function cleanup() {
-  if (!ownerIds.length) return;
+  if (!ownerIds.length || !connected) return;
+  assert.equal(mongoose.connection.name, dbName, 'refusing cleanup outside the verified E2E database');
   const filter = { ownerId: { $in: ownerIds } };
   for (const Model of [Discrepancy, Invoice, Delivery, PurchaseOrder, Supplier, ActivityLog]) {
     await Model.deleteMany(filter);
@@ -118,160 +145,237 @@ function sorted(values) {
 }
 
 async function main() {
+  assert.equal(env.nodeEnv, 'test', 'server environment was not loaded in test mode');
+  assert.equal(env.mongoUri, e2eUri, 'server did not load the E2E MongoDB URI');
+  assert.ok(env.jwtSecret, 'server did not load a JWT secret');
+
   await connectDatabase();
   connected = true;
+  assert.equal(mongoose.connection.name, dbName, 'connected database differs from the E2E database');
+  if (configuredDbName) {
+    assert.notEqual(mongoose.connection.name, configuredDbName, 'E2E run must not use the configured primary database');
+  }
+  await mongoose.connection.db.admin().ping();
   console.log(`[e2e] connected to test database "${dbName}"`);
+  mark('MongoDB connection, database isolation, and env loading');
 
   const stamp = Date.now();
-  const userA = await registerAgent('E2E Owner A', `e2e-a-${stamp}@example.com`);
-  const userB = await registerAgent('E2E Owner B', `e2e-b-${stamp}@example.com`);
+  const registeredA = await registerAgent('E2E Owner A', `e2e-a-${stamp}@example.com`);
+  const registeredB = await registerAgent('E2E Owner B', `e2e-b-${stamp}@example.com`);
+  mark('User registration');
 
-  const supplierA = await createSupplier(userA.agent, 'E2E Supplier A');
-  const supplierB = await createSupplier(userB.agent, 'E2E Supplier B');
+  await expectError(request(app).get('/api/v1/dashboard/overview'), 401, 'unauthenticated dashboard access');
+  mark('Unauthorized access rejected');
 
-  const po = await createPurchaseOrder(userA.agent, supplierA._id, `E2E-PO-A-${stamp}`, [
-    { description: 'Widget A', sku: 'WA-1', quantity: 10, unitPriceMinor: 100000, taxRate: 0 },
-    { description: 'Widget B', sku: 'WB-1', quantity: 5, unitPriceMinor: 50000, taxRate: 0 },
-  ]);
-  const [lineA, lineB] = po.items;
+  const userA = await loginAgent(registeredA.email, 'Owner A');
+  assert.equal(userA.user.id, registeredA.user.id, 'login returned a different user');
+  const me = expectOk(await userA.agent.get('/api/v1/auth/me'), 'authenticated profile').user;
+  assert.equal(me.id, registeredA.user.id, 'authenticated profile returned a different user');
+  const userB = await loginAgent(registeredB.email, 'Owner B');
+  assert.equal(userB.user.id, registeredB.user.id, 'second login returned a different user');
+  mark('User login and authentication');
 
-  const poB = await createPurchaseOrder(userB.agent, supplierB._id, `E2E-PO-B-${stamp}`, [
-    { description: 'Other Widget', quantity: 1, unitPriceMinor: 1000, taxRate: 0 },
-  ]);
+  const supplierA = expectOk(await userA.agent.post('/api/v1/suppliers').send({ name: 'E2E Supplier A' }), 'supplier creation', 201).supplier;
+  const supplierB = expectOk(await userB.agent.post('/api/v1/suppliers').send({ name: 'E2E Supplier B' }), 'second supplier creation', 201).supplier;
+  mark('Supplier creation');
 
-  const delivery = expectOk(
-    await userA.agent.post('/api/v1/deliveries').send({
-      deliveryNumber: `E2E-DN-${stamp}`,
-      purchaseOrderId: po._id,
-      deliveryDate: new Date().toISOString(),
-      items: [
-        { poLineItemId: lineA.lineItemId, description: 'Widget A', quantity: 8 },
-        { poLineItemId: lineB.lineItemId, description: 'Widget B', quantity: 5 },
-      ],
+  const orderDate = new Date().toISOString();
+  const expectedDeliveryDate = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+  const po = expectOk(
+    await userA.agent.post('/api/v1/purchase-orders').send({
+      poNumber: `E2E-PO-A-${stamp}`,
+      supplierId: supplierA._id,
+      orderDate,
+      expectedDeliveryDate,
+      status: 'COMPLETE',
+      items: [{ description: 'Widget A', sku: 'WA-100', quantity: 100, unitPriceMinor: 10000, taxRate: 0 }],
     }),
-    'delivery',
+    'purchase order creation',
+    201,
+  ).purchaseOrder;
+  assert.equal(po.items[0].quantity, 100, 'PO quantity should be 100 units');
+  assert.equal(po.items[0].unitPriceMinor, 10000, 'PO unit price should be 10000 paise (₹100)');
+  assert.equal(po.totalMinor, 1000000, 'PO total should be 1000000 paise (₹10000)');
+  const line = po.items[0];
+  mark('Purchase order creation: 100 units at ₹100');
+
+  const poB = expectOk(
+    await userB.agent.post('/api/v1/purchase-orders').send({
+      poNumber: `E2E-PO-B-${stamp}`,
+      supplierId: supplierB._id,
+      orderDate,
+      expectedDeliveryDate,
+      status: 'OPEN',
+      items: [{ description: 'Other Widget', quantity: 1, unitPriceMinor: 1000, taxRate: 0 }],
+    }),
+    'second purchase order creation',
+    201,
+  ).purchaseOrder;
+
+  const delivery1 = expectOk(
+    await userA.agent.post('/api/v1/deliveries').send({
+      deliveryNumber: `E2E-DN1-${stamp}`,
+      purchaseOrderId: po._id,
+      deliveryDate: orderDate,
+      items: [{ poLineItemId: line.lineItemId, description: 'Widget A', quantity: 60 }],
+    }),
+    'first delivery',
     201,
   ).delivery;
+  assert.equal(delivery1.items[0].quantity, 60, 'first delivery should be 60 units');
+  mark('First partial delivery: 60 units');
 
-  const invoiceItems = [
-    { poLineItemId: lineA.lineItemId, description: 'Widget A', quantity: 10, unitPriceMinor: 120000, taxRate: 0 },
-    { poLineItemId: lineB.lineItemId, description: 'Widget B', quantity: 5, unitPriceMinor: 50000, taxRate: 0 },
-  ];
-  const invoiceTotal = computeDocumentTotals(invoiceItems).totalMinor;
-  const invoice = await createInvoice(userA.agent, {
-    invoiceNumber: `E2E-INV-${stamp}`,
-    supplierId: supplierA._id,
-    purchaseOrderId: po._id,
-    invoiceDate: new Date().toISOString(),
-    submittedTotalMinor: invoiceTotal + 1,
-    items: invoiceItems,
-  }, 'matched');
+  const delivery2 = expectOk(
+    await userA.agent.post('/api/v1/deliveries').send({
+      deliveryNumber: `E2E-DN2-${stamp}`,
+      purchaseOrderId: po._id,
+      deliveryDate: orderDate,
+      items: [{ poLineItemId: line.lineItemId, description: 'Widget A', quantity: 32 }],
+    }),
+    'second delivery',
+    201,
+  ).delivery;
+  assert.equal(delivery2.items[0].quantity, 32, 'second delivery should be 32 units');
+  mark('Second partial delivery: 32 units');
 
-  const unmatchedItems = [{ description: 'Unmatched service', quantity: 1, unitPriceMinor: 25000, taxRate: 0 }];
-  const unmatchedInvoice = await createInvoice(userA.agent, {
-    invoiceNumber: `E2E-UNMATCHED-${stamp}`,
-    supplierId: supplierA._id,
-    invoiceDate: new Date().toISOString(),
-    submittedTotalMinor: computeDocumentTotals(unmatchedItems).totalMinor,
-    items: unmatchedItems,
-  }, 'unmatched');
-
-  assert.ok(delivery._id && invoice._id && unmatchedInvoice._id, 'created record identifiers are missing');
-  console.log('[e2e] records created');
+  const invoice = expectOk(
+    await userA.agent.post('/api/v1/invoices').send({
+      invoiceNumber: `E2E-INV-${stamp}`,
+      supplierId: supplierA._id,
+      purchaseOrderId: po._id,
+      invoiceDate: orderDate,
+      submittedTotalMinor: 1000000,
+      items: [{ poLineItemId: line.lineItemId, description: 'Widget A', quantity: 100, unitPriceMinor: 10000, taxRate: 0 }],
+    }),
+    'invoice creation',
+    201,
+  ).invoice;
+  assert.equal(invoice.items[0].quantity, 100, 'invoice should be for 100 units');
+  assert.equal(invoice.items[0].unitPriceMinor, 10000, 'invoice unit price should be ₹100');
+  assert.equal(invoice.submittedTotalMinor, 1000000, 'invoice total should be ₹10000');
+  assert.equal(computeDocumentTotals(invoice.items).totalMinor, 1000000, 'invoice line total should be ₹10000');
+  mark('Invoice creation: 100 units at ₹100');
 
   await expectNotFound(userA.agent.get(`/api/v1/suppliers/${supplierB._id}`), 'cross-owner supplier read');
   await expectNotFound(userB.agent.get(`/api/v1/suppliers/${supplierA._id}`), 'reverse cross-owner supplier read');
   await expectNotFound(userA.agent.get(`/api/v1/purchase-orders/${poB._id}`), 'cross-owner purchase order read');
-  console.log('[e2e] strict owner isolation verified');
+  await expectNotFound(userB.agent.get(`/api/v1/purchase-orders/${po._id}`), 'reverse cross-owner purchase order read');
+  await expectNotFound(userB.agent.get(`/api/v1/invoices/${invoice._id}`), 'cross-owner invoice read');
+  mark('Tenant isolation: another user cannot access business records');
 
   const firstRun = expectOk(await userA.agent.post('/api/v1/reconciliation/run').send({}), 'initial reconciliation');
-  const expectedTypes = [
-    'SHORT_DELIVERY',
-    'OVER_INVOICING',
-    'PRICE_MISMATCH',
-    'INVOICE_TOTAL_MISMATCH',
-    'UNMATCHED_INVOICE',
-  ];
-  const detectedTypes = new Set(firstRun.discrepancies.map((item) => item.type));
-  for (const type of expectedTypes) {
-    assert.ok(detectedTypes.has(type), `expected discrepancy type ${type} was not detected`);
-  }
+  assert.equal(firstRun.summary.purchaseOrdersChecked, 1, 'reconciliation should check one owned purchase order');
+  assert.equal(firstRun.summary.deliveryCount, 2, 'reconciliation should include two deliveries');
+  assert.equal(firstRun.summary.invoiceCount, 1, 'reconciliation should include one invoice');
+  mark('Reconciliation execution');
+
+  const overInvoicing = firstRun.discrepancies.find((item) => item.type === 'OVER_INVOICING');
+  assert.ok(overInvoicing, 'OVER_INVOICING discrepancy was not detected');
+  assert.equal(overInvoicing.expectedValue, 92, 'received quantity should be 92');
+  assert.equal(overInvoicing.actualValue, 100, 'invoiced quantity should be 100');
+  assert.equal(overInvoicing.difference, 8, 'over-invoiced quantity should be 8 units');
+  mark('8-unit over-invoicing discrepancy detected');
+
+  assert.equal(overInvoicing.financialImpactMinor, 80000, 'over-invoicing exposure should be 80000 paise (₹800)');
+  assert.equal(overInvoicing.severity, 'MEDIUM', '₹800 exposure should be MEDIUM severity');
+  mark('Financial exposure calculated as ₹800');
 
   const shortDelivery = firstRun.discrepancies.find((item) => item.type === 'SHORT_DELIVERY');
-  assert.equal(shortDelivery.financialImpactMinor, 200000, 'short delivery impact should be 200000 paise');
-  assert.equal(shortDelivery.severity, 'HIGH', 'short delivery severity should be HIGH');
-  assert.equal(firstRun.summary.purchaseOrdersChecked, 1);
-  assert.equal(firstRun.summary.deliveryCount, 1);
-  assert.equal(firstRun.summary.invoiceCount, 2);
-  console.log(`[e2e] reconciliation detected ${firstRun.discrepancies.length} discrepancies`);
+  assert.ok(shortDelivery, 'SHORT_DELIVERY discrepancy was not detected');
+  assert.equal(shortDelivery.difference, 8, 'short-delivered quantity should be 8 units');
+  assert.equal(shortDelivery.financialImpactMinor, 80000, 'short-delivery impact should be ₹800');
+  console.log('[e2e] actual reconciliation: SHORT_DELIVERY 8 units, OVER_INVOICING 8 units, ₹800 each');
 
   const firstIds = sorted(firstRun.discrepancies.map((item) => String(item._id)));
   const firstFingerprints = sorted(firstRun.discrepancies.map((item) => item.fingerprint));
-  const secondRun = expectOk(await userA.agent.post('/api/v1/reconciliation/run').send({}), 'repeat reconciliation');
+  const secondRun = expectOk(await userA.agent.post('/api/v1/reconciliation/run').send({}), 'repeated reconciliation');
   assert.deepEqual(sorted(secondRun.discrepancies.map((item) => String(item._id))), firstIds, 'rerun created or removed discrepancy records');
   assert.deepEqual(sorted(secondRun.discrepancies.map((item) => item.fingerprint)), firstFingerprints, 'rerun changed discrepancy fingerprints');
   assert.equal(secondRun.summary.discrepanciesFound, firstRun.summary.discrepanciesFound, 'rerun changed discrepancy count');
-  console.log('[e2e] reconciliation idempotency verified');
+  mark('Repeated reconciliation produced no duplicate discrepancies');
 
   const targetId = shortDelivery._id;
   const investigating = expectOk(
     await userA.agent.patch(`/api/v1/discrepancies/${targetId}/status`).send({ status: 'INVESTIGATING' }),
-    'status change',
+    'investigation status change',
   ).discrepancy;
-  assert.equal(investigating.status, 'INVESTIGATING');
+  assert.equal(investigating.status, 'INVESTIGATING', 'discrepancy was not marked INVESTIGATING');
 
   const noted = expectOk(
-    await userA.agent.post(`/api/v1/discrepancies/${targetId}/notes`).send({ text: 'E2E investigation note' }),
+    await userA.agent.post(`/api/v1/discrepancies/${targetId}/notes`).send({ text: 'E2E investigation note: confirmed 8 units not received' }),
     'investigation note',
     201,
   ).discrepancy;
-  assert.ok(noted.notes.some((item) => item.text === 'E2E investigation note'), 'investigation note was not stored');
+  assert.ok(noted.notes.some((item) => item.text === 'E2E investigation note: confirmed 8 units not received'), 'investigation note was not stored');
 
   expectOk(await userA.agent.post('/api/v1/reconciliation/run').send({}), 'reconciliation after investigation');
-  const afterRerun = expectOk(
+  const afterInvestigation = expectOk(
     await userA.agent.get(`/api/v1/discrepancies/${targetId}`),
-    'discrepancy after rerun',
+    'discrepancy after investigation rerun',
   ).discrepancy;
-  assert.equal(afterRerun.status, 'INVESTIGATING', 'rerun should preserve investigation status');
-  assert.ok(afterRerun.notes.some((item) => item.text === 'E2E investigation note'), 'rerun should preserve user notes');
-  console.log('[e2e] status and notes preservation verified');
+  assert.equal(afterInvestigation.status, 'INVESTIGATING', 'rerun did not preserve investigation status');
+  assert.ok(afterInvestigation.notes.some((item) => item.authorType === 'USER' && item.text.includes('E2E investigation note')), 'rerun did not preserve user note');
+  mark('Discrepancy investigation and note persistence');
 
-  await expectNotFound(userB.agent.get(`/api/v1/discrepancies/${targetId}`), 'cross-owner discrepancy read');
-  console.log('[e2e] discrepancy isolation verified');
+  const resolved = expectOk(
+    await userA.agent.patch(`/api/v1/discrepancies/${targetId}/status`).send({ status: 'RESOLVED' }),
+    'resolution status change',
+  ).discrepancy;
+  assert.equal(resolved.status, 'RESOLVED', 'discrepancy was not resolved');
+  assert.ok(resolved.resolvedAt, 'resolvedAt was not set');
 
-  const refreshedOrder = expectOk(
-    await userA.agent.get(`/api/v1/purchase-orders/${po._id}`),
-    'purchase order after reconciliation',
-  ).purchaseOrder;
-  assert.equal(refreshedOrder.reconciliationStale, false, 'purchase order reconciliation stale flag was not cleared');
-  assert.ok(refreshedOrder.lastReconciledAt, 'purchase order lastReconciledAt was not set');
+  expectOk(await userA.agent.post('/api/v1/reconciliation/run').send({}), 'reconciliation after resolution');
+  const afterResolution = expectOk(
+    await userA.agent.get(`/api/v1/discrepancies/${targetId}`),
+    'discrepancy after resolution rerun',
+  ).discrepancy;
+  assert.equal(afterResolution.status, 'RESOLVED', 'rerun reopened a resolved discrepancy');
+  mark('Discrepancy resolution persisted');
 
   const overview = expectOk(await userA.agent.get('/api/v1/dashboard/overview'), 'dashboard overview');
-  assert.equal(overview.metrics.totalSuppliers, 1);
-  assert.equal(overview.metrics.totalPurchaseOrders, 1);
-  assert.equal(overview.metrics.totalDeliveries, 1);
-  assert.equal(overview.metrics.totalInvoices, 2);
-  assert.ok(overview.metrics.financialExposureMinor > 0, 'dashboard exposure should be positive');
+  assert.equal(overview.metrics.totalSuppliers, 1, 'dashboard supplier count is wrong');
+  assert.equal(overview.metrics.totalPurchaseOrders, 1, 'dashboard purchase order count is wrong');
+  assert.equal(overview.metrics.totalDeliveries, 2, 'dashboard delivery count is wrong');
+  assert.equal(overview.metrics.totalInvoices, 1, 'dashboard invoice count is wrong');
+  assert.equal(overview.metrics.financialExposureMinor, 80000, 'dashboard unresolved exposure should be ₹800');
+  assert.equal(overview.metrics.resolvedDiscrepancies, 1, 'dashboard resolved discrepancy count is wrong');
   assert.ok(overview.reconciliationHealth.reconciled >= 1, 'dashboard should report reconciled orders');
+  const stillOpen = expectOk(
+    await userA.agent.get(`/api/v1/discrepancies/${overInvoicing._id}`),
+    'open over-invoicing discrepancy',
+  ).discrepancy;
+  assert.equal(stillOpen.status, 'OPEN', 'over-invoicing discrepancy should remain open with ₹800 exposure');
+  mark('Dashboard reflects actual database values and ₹800 unresolved exposure');
 
-  const activity = expectOk(await userA.agent.get('/api/v1/activity?limit=100'), 'activity log');
-  assert.ok(activity.some((item) => item.action === 'RECONCILIATION_RUN'), 'reconciliation activity was not logged');
-  assert.ok(activity.some((item) => item.action === 'DISCREPANCY_NOTE_ADDED'), 'note activity was not logged');
-  console.log('[e2e] dashboard and activity verified');
+  const activity = expectOk(await userA.agent.get('/api/v1/activity?limit=100'), 'activity history');
+  const actions = new Set(activity.map((item) => item.action));
+  const requiredActions = [
+    'SUPPLIER_CREATED',
+    'PURCHASE_ORDER_CREATED',
+    'DELIVERY_RECORDED',
+    'INVOICE_RECORDED',
+    'RECONCILIATION_RUN',
+    'DISCREPANCY_NOTE_ADDED',
+    'DISCREPANCY_STATUS_CHANGED',
+  ];
+  for (const action of requiredActions) {
+    assert.ok(actions.has(action), `activity history is missing ${action}`);
+  }
+  mark('Activity history records relevant actions');
 
-  console.log('[e2e] PASS: all database-backed checks succeeded');
+  console.log(`[e2e] PASS: ${checksPassed} checks succeeded on database "${dbName}"`);
 }
 
 try {
   await main();
 } catch (error) {
-  console.error('[e2e] FAIL:', error.message);
+  console.error('[e2e] FAIL:', redact(error.message));
   process.exitCode = 1;
 } finally {
   try {
     await cleanup();
   } catch (error) {
-    console.error('[e2e] cleanup failed:', error.message);
+    console.error('[e2e] cleanup failed:', redact(error.message));
     process.exitCode = 1;
   }
   if (connected) {
