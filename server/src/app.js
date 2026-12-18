@@ -1,0 +1,39 @@
+import express from 'express';
+import helmet from 'helmet';
+import cors from 'cors';
+import cookieParser from 'cookie-parser';
+import { rateLimit } from 'express-rate-limit';
+import { env } from './config/environment.js';
+import { sendSuccess } from './utils/ApiResponse.js';
+import { errorHandler } from './middleware/errorHandler.js';
+import { notFound } from './middleware/notFound.js';
+
+const app = express();
+
+app.set('trust proxy', env.nodeEnv === 'production' ? 1 : false);
+app.disable('x-powered-by');
+app.use(helmet());
+app.use(cors({
+  origin: env.clientUrl,
+  credentials: true,
+}));
+app.use(express.json({ limit: '1mb' }));
+app.use(cookieParser());
+
+const apiLimiter = rateLimit({
+  windowMs: env.rateLimitWindowMs,
+  limit: env.rateLimitMax,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  skip: () => env.nodeEnv === 'test',
+});
+app.use('/api/v1', apiLimiter);
+
+app.get('/api/v1/health', (req, res) => {
+  sendSuccess(res, { message: 'RECON API is running', data: { status: 'ok' } });
+});
+
+app.use(notFound);
+app.use(errorHandler);
+
+export default app;
