@@ -15,7 +15,8 @@ function databaseName(uri) {
   try {
     return decodeURIComponent(new URL(uri).pathname.replace(/^\//, '').split('?')[0]);
   } catch {
-    return '';
+    const match = String(uri).match(/^[^/]+\/\/[^/]+\/([^?]*)/);
+    return match ? decodeURIComponent(match[1]) : '';
   }
 }
 

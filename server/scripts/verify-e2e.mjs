@@ -15,7 +15,8 @@ function databaseName(uri) {
   try {
     return decodeURIComponent(new URL(uri).pathname.replace(/^\//, '').split('?')[0]);
   } catch {
-    return '';
+    const match = String(uri).match(/^[^/]+\/\/[^/]+\/([^?]*)/);
+    return match ? decodeURIComponent(match[1]) : '';
   }
 }
 
@@ -101,7 +102,8 @@ function expectOk(response, label, expectedStatus = 200) {
   return body.data;
 }
 
-async function expectError(response, expectedStatus, label) {
+async function expectError(responseOrPromise, expectedStatus, label) {
+  const response = await responseOrPromise;
   const body = expectStatus(response, expectedStatus, label);
   assert.equal(body.success, false, `${label}: expected an error response`);
 }
