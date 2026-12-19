@@ -39,6 +39,18 @@ export const update = asyncHandler(async (req, res) => {
   sendSuccess(res, { message: 'Purchase order updated successfully', data: { purchaseOrder: order } });
 });
 
+export const updateStatus = asyncHandler(async (req, res) => {
+  const order = await purchaseOrderService.changePurchaseOrderStatus(req.user.id, req.params.id, req.body.status);
+  await logActivity({
+    ...actor(req),
+    action: 'PURCHASE_ORDER_STATUS_CHANGED',
+    entityType: 'PurchaseOrder',
+    entityId: order.id,
+    description: `Purchase order ${order.poNumber} status changed to ${order.status}`,
+  });
+  sendSuccess(res, { message: 'Purchase order status updated successfully', data: { purchaseOrder: order } });
+});
+
 export const getRelated = asyncHandler(async (req, res) => {
   const related = await purchaseOrderService.getPurchaseOrderRelated(req.user.id, req.params.id);
   sendSuccess(res, { message: 'Related records retrieved', data: related });

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { Play, RefreshCw } from 'lucide-react';
+import { Ban, CheckCircle2, Play, RefreshCw } from 'lucide-react';
 import { purchaseOrdersApi, reconciliationApi } from '../../services/api.js';
 import { formatDate } from '../../utils/dates.js';
 import { formatINR } from '../../utils/money.js';
@@ -18,6 +18,7 @@ export default function PurchaseOrderDetails() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [running, setRunning] = useState(false);
+  const [statusUpdating, setStatusUpdating] = useState('');
 
   const load = async () => {
     try {
@@ -50,9 +51,25 @@ export default function PurchaseOrderDetails() {
     }
   };
 
+  const changeStatus = async (status) => {
+    const label = status === 'COMPLETE' ? 'mark this purchase order as complete' : 'cancel this purchase order';
+    if (!window.confirm(`Are you sure you want to ${label}? This cannot be undone.`)) return;
+    setStatusUpdating(status);
+    try {
+      await purchaseOrdersApi.updateStatus(id, status);
+      show(`Purchase order marked as ${status.toLowerCase()}`);
+      await load();
+    } catch (requestError) {
+      show(requestError.message, 'error');
+    } finally {
+      setStatusUpdating('');
+    }
+  };
+
   if (loading) return <LoadingState label="Loading purchase order" />;
   if (error) return <ErrorMessage message={error} onRetry={load} />;
   if (!order) return null;
+  const isOpen = order.status === 'OPEN';
 
   return (
     <div className="space-y-6">
@@ -62,7 +79,17 @@ export default function PurchaseOrderDetails() {
         actions={
           <>
             <Link to="/purchase-orders"><Button variant="secondary">Back to list</Button></Link>
-            <Link to={`/purchase-orders/${id}/edit`}><Button variant="secondary">Edit</Button></Link>
+            {isOpen && <Link to={`/purchase-orders/${id}/edit`}><Button variant="secondary">Edit</Button></Link>}
+            {isOpen && (
+              <Button variant="secondary" disabled={!!statusUpdating} onClick={() => changeStatus('COMPLETE')}>
+                {statusUpdating === 'COMPLETE' ? <RefreshCw size={15} className="animate-spin" /> : <CheckCircle2 size={15} />} Mark complete
+              </Button>
+            )}
+            {isOpen && (
+              <Button variant="danger" disabled={!!statusUpdating} onClick={() => changeStatus('CANCELLED')}>
+                {statusUpdating === 'CANCELLED' ? <RefreshCw size={15} className="animate-spin" /> : <Ban size={15} />} Cancel order
+              </Button>
+            )}
             <Button onClick={run} disabled={running}>
               {running ? <RefreshCw size={15} className="animate-spin" /> : <Play size={15} />} Reconcile
             </Button>
@@ -86,7 +113,7 @@ export default function PurchaseOrderDetails() {
         <DataTable
           columns={[
             { key: 'description', label: 'Description' },
-            { key: 'sku', label: 'SKU', render: (row) => row.sku || '—' },
+            { key: 'sku', label: 'SKU', render: (row) => row.sku || '-' },
             { key: 'quantity', label: 'Ordered' },
             { key: 'unitPriceMinor', label: 'Unit price', render: (row) => formatINR(row.unitPriceMinor) },
             { key: 'taxRate', label: 'Tax %', render: (row) => `${row.taxRate}%` },

@@ -28,8 +28,13 @@ export async function listPurchaseOrders(ownerId, query) {
 
 export async function createPurchaseOrder(ownerId, data) {
   await assertOwnedSupplier(ownerId, data.supplierId);
+  if (data.status && data.status !== 'OPEN') {
+    throw ApiError.validation('New purchase orders must start as OPEN', [
+      { field: 'status', message: 'New purchase orders must start as OPEN' },
+    ]);
+  }
   const totals = computeDocumentTotals(data.items);
-  return PurchaseOrder.create({ ...data, ownerId, ...totals, reconciliationStale: false });
+  return PurchaseOrder.create({ ...data, ownerId, status: 'OPEN', ...totals, reconciliationStale: false });
 }
 
 export async function getPurchaseOrder(ownerId, id) {
@@ -41,12 +46,32 @@ export async function updatePurchaseOrder(ownerId, id, data) {
   if (order.status !== 'OPEN') {
     throw ApiError.conflict('Only open purchase orders can be edited');
   }
+  if (data.status && data.status !== 'OPEN') {
+    throw ApiError.validation('Purchase order status must be changed using the status action', [
+      { field: 'status', message: 'Use the status action for COMPLETE or CANCELLED' },
+    ]);
+  }
   if (data.supplierId && data.supplierId !== String(order.supplierId)) {
     await assertOwnedSupplier(ownerId, data.supplierId);
   }
 
   Object.assign(order, data);
   Object.assign(order, computeDocumentTotals(order.items));
+  order.reconciliationStale = true;
+  await order.save();
+  return order;
+}
+
+export async function changePurchaseOrderStatus(ownerId, id, status) {
+  const order = await findOwned(PurchaseOrder, ownerId, id, 'Purchase order');
+  if (order.status !== 'OPEN') {
+    throw ApiError.conflict('Only open purchase orders can change status');
+  }
+  if (!['COMPLETE', 'CANCELLED'].includes(status)) {
+    throw ApiError.validation('Invalid purchase order status', [{ field: 'status', message: 'Invalid status' }]);
+  }
+  if (order.status === status) return order;
+  order.status = status;
   order.reconciliationStale = true;
   await order.save();
   return order;

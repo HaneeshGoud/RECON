@@ -19,7 +19,12 @@ export const DISCREPANCY_TYPES = [
   'UNMATCHED_INVOICE',
 ];
 
-const identifier = (value) => String(value?._id || value?.id || value);
+const identifier = (value) => {
+  const raw = value?._id ?? value?.id ?? value;
+  if (raw === null || raw === undefined) return null;
+  const text = String(raw);
+  return text === 'null' || text === 'undefined' ? null : text;
+};
 
 export function buildFingerprint(ownerId, type, parts = []) {
   const source = [String(ownerId), type, ...parts.map((part) => identifier(part))].join('|');
@@ -137,8 +142,9 @@ export function reconcile({ purchaseOrder, deliveries = [], invoices = [], now =
       for (const item of invoice.items || []) {
         if (String(item.poLineItemId || '') !== key) continue;
         const invoicePrice = Number(item.unitPriceMinor);
-        if (invoicePrice > unitPriceMinor) {
-          const difference = invoicePrice - unitPriceMinor;
+        if (invoicePrice !== unitPriceMinor) {
+          const difference = Math.abs(invoicePrice - unitPriceMinor);
+          const direction = invoicePrice > unitPriceMinor ? 'more' : 'less';
           discrepancies.push(
             makeDiscrepancy({
               ownerId,
@@ -151,7 +157,7 @@ export function reconcile({ purchaseOrder, deliveries = [], invoices = [], now =
               actualValue: invoicePrice,
               difference,
               financialImpactMinor: difference * Number(item.quantity),
-              description: `Invoice ${invoice.invoiceNumber} charges ${difference} paise more per unit for ${line.description}.`,
+              description: `Invoice ${invoice.invoiceNumber} charges ${difference} paise ${direction} per unit than the purchase order for ${line.description}.`,
               invoiceId: identifier(invoice),
             }),
           );

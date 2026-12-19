@@ -75,6 +75,7 @@ export async function getInvoice(ownerId, id) {
 
 export async function updateInvoice(ownerId, id, data, actorId) {
   const invoice = await findOwned(Invoice, ownerId, id, 'Invoice');
+  const previousOrderId = invoice.purchaseOrderId ? String(invoice.purchaseOrderId) : null;
   await assertOwnedSupplier(ownerId, data.supplierId);
   const order = data.purchaseOrderId ? await resolveOrder(ownerId, data.purchaseOrderId, data.supplierId) : null;
   assertLineItemsBelongToOrder(order, data.items);
@@ -91,6 +92,9 @@ export async function updateInvoice(ownerId, id, data, actorId) {
   if (order) {
     order.reconciliationStale = true;
     await order.save();
+  }
+  if (previousOrderId && previousOrderId !== (order ? String(order._id) : null)) {
+    await PurchaseOrder.updateOne({ _id: previousOrderId, ownerId }, { $set: { reconciliationStale: true } });
   }
   return invoice;
 }

@@ -1,3 +1,5 @@
+import { forwardRef } from 'react';
+
 const buttonStyles = {
   primary: 'bg-primary text-white hover:bg-primary-hover',
   secondary: 'border border-line bg-surface text-ink hover:bg-canvas',
@@ -38,22 +40,22 @@ export function Field({ label, required, error, hint, children, className = '' }
 const controlClass = (error) =>
   `w-full rounded-md border bg-surface px-3 py-2 text-sm text-ink outline-none transition-colors placeholder:text-muted/70 focus:border-primary focus:ring-2 focus:ring-primary/20 ${error ? 'border-danger' : 'border-line'}`;
 
-export function Input({ error, className = '', ...props }) {
-  return <input className={`${controlClass(error)} ${className}`} {...props} />;
-}
+export const Input = forwardRef(function Input({ error, className = '', ...props }, ref) {
+  return <input ref={ref} className={`${controlClass(error)} ${className}`} {...props} />;
+});
 
-export function Select({ error, className = '', children, ...props }) {
+export const Select = forwardRef(function Select({ error, className = '', children, ...props }, ref) {
   return (
-    <select className={`${controlClass(error)} ${className}`} {...props}>
+    <select ref={ref} className={`${controlClass(error)} ${className}`} {...props}>
       {children}
     </select>
   );
-}
+});
 
-export function Textarea({ error, className = '', rows = 3, ...props }) {
-  return <textarea rows={rows} className={`${controlClass(error)} ${className}`} {...props} />;
-}
+export const Textarea = forwardRef(function Textarea({ error, className = '', rows = 3, ...props }, ref) {
+  return <textarea ref={ref} rows={rows} className={`${controlClass(error)} ${className}`} {...props} />;
+});
 
-export function DateField({ error, className = '', ...props }) {
-  return <input type="date" className={`${controlClass(error)} ${className}`} {...props} />;
-}
+export const DateField = forwardRef(function DateField({ error, className = '', ...props }, ref) {
+  return <input ref={ref} type="date" className={`${controlClass(error)} ${className}`} {...props} />;
+});

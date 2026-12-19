@@ -105,7 +105,7 @@ describe('reconciliation engine', () => {
     expect(typesOf(result)).not.toContain('SHORT_DELIVERY');
   });
 
-  it('case 5: flags a price increase and calculates impact on invoiced quantity', () => {
+  it('case 5: flags a price overcharge and calculates impact on invoiced quantity', () => {
     const result = run({
       deliveries: [makeDelivery(deliveryOneId, 100)],
       invoices: [makeInvoice({ quantity: 100, unitPriceMinor: 12000 })],
@@ -118,6 +118,31 @@ describe('reconciliation engine', () => {
       financialImpactMinor: 200000,
       severity: 'HIGH',
     });
+    expect(mismatch.description).toContain('more per unit');
+  });
+
+  it('case 5b: flags a price undercharge and calculates impact on invoiced quantity', () => {
+    const result = run({
+      deliveries: [makeDelivery(deliveryOneId, 100)],
+      invoices: [makeInvoice({ quantity: 100, unitPriceMinor: 8000 })],
+    });
+    const mismatch = result.discrepancies.find((item) => item.type === 'PRICE_MISMATCH');
+    expect(mismatch).toMatchObject({
+      expectedValue: 10000,
+      actualValue: 8000,
+      difference: 2000,
+      financialImpactMinor: 200000,
+      severity: 'HIGH',
+    });
+    expect(mismatch.description).toContain('less per unit');
+  });
+
+  it('case 5c: does not flag a price mismatch when unit prices are equal', () => {
+    const result = run({
+      deliveries: [makeDelivery(deliveryOneId, 100)],
+      invoices: [makeInvoice({ quantity: 100, unitPriceMinor: 10000 })],
+    });
+    expect(typesOf(result)).not.toContain('PRICE_MISMATCH');
   });
 
   it('case 6: independently validates the submitted invoice total', () => {

@@ -27,3 +27,9 @@ export const purchaseOrderSchema = z
     path: ['expectedDeliveryDate'],
     message: 'Expected delivery date cannot be before the order date',
   });
+
+export const purchaseOrderStatusSchema = z
+  .object({
+    status: z.enum(['COMPLETE', 'CANCELLED']),
+  })
+  .strict();

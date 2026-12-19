@@ -63,8 +63,8 @@ export default function Suppliers() {
               columns={[
                 { key: 'name', label: 'Supplier', render: (row) => <Link to={`/suppliers/${row._id}`} className="font-medium text-primary hover:underline">{row.name}</Link> },
                 { key: 'contactPerson', label: 'Contact', render: (row) => row.contactPerson || '—' },
-                { key: 'email', label: 'Email', render: (row) => row.email || '—' },
-                { key: 'phone', label: 'Phone', render: (row) => row.phone || '—' },
+                { key: 'email', label: 'Email', render: (row) => row.email || '-' },
+                { key: 'phone', label: 'Phone', render: (row) => row.phone || '-' },
                 { key: 'isActive', label: 'Status', render: (row) => <StatusBadge status={row.isActive ? 'ACTIVE' : 'CANCELLED'} /> },
                 { key: 'createdAt', label: 'Created', render: (row) => formatDate(row.createdAt) },
                 {

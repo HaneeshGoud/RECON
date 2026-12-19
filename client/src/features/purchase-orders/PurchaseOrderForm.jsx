@@ -131,11 +131,12 @@ export default function PurchaseOrderForm() {
               <DateField error={errors.expectedDeliveryDate} {...register('expectedDeliveryDate', { required: 'Expected delivery date is required' })} />
             </Field>
             <Field label="Status">
-              <Select {...register('status')}>
+              <Select {...register('status')} disabled={isEdit}>
                 <option value="OPEN">Open</option>
-                <option value="COMPLETE">Complete</option>
-                <option value="CANCELLED">Cancelled</option>
+                {isEdit && <option value="COMPLETE">Complete</option>}
+                {isEdit && <option value="CANCELLED">Cancelled</option>}
               </Select>
+              {isEdit && <p className="mt-1 text-xs text-muted">Use the detail page actions to mark an open order complete or cancelled.</p>}
             </Field>
             <Field label="Notes" className="sm:col-span-2">
               <Textarea rows={2} {...register('notes')} />
@@ -156,7 +157,7 @@ export default function PurchaseOrderForm() {
                 <Field label="Quantity" required className="sm:col-span-2" error={errors.items?.[index]?.quantity?.message}>
                   <Input type="number" min="1" step="1" error={errors.items?.[index]?.quantity} {...register(`items.${index}.quantity`, { required: 'Required', min: 1 })} />
                 </Field>
-                <Field label="Unit price (₹)" required className="sm:col-span-2" error={errors.items?.[index]?.unitPrice?.message}>
+                <Field label="Unit price (INR)" required className="sm:col-span-2" error={errors.items?.[index]?.unitPrice?.message}>
                   <Input type="number" min="0" step="0.01" error={errors.items?.[index]?.unitPrice} {...register(`items.${index}.unitPrice`, { required: 'Required', min: 0 })} />
                 </Field>
                 <Field label="Tax %" className="sm:col-span-1">

@@ -52,6 +52,7 @@ export async function getDelivery(ownerId, id) {
 
 export async function updateDelivery(ownerId, id, data, actorId) {
   const delivery = await findOwned(Delivery, ownerId, id, 'Delivery');
+  const previousOrderId = String(delivery.purchaseOrderId);
   const order = await resolveOrder(ownerId, data.purchaseOrderId);
   assertLineItemsBelongToOrder(order, data.items);
 
@@ -65,5 +66,8 @@ export async function updateDelivery(ownerId, id, data, actorId) {
 
   order.reconciliationStale = true;
   await order.save();
+  if (previousOrderId !== String(order._id)) {
+    await PurchaseOrder.updateOne({ _id: previousOrderId, ownerId }, { $set: { reconciliationStale: true } });
+  }
   return delivery;
 }

@@ -48,6 +48,7 @@ export const purchaseOrdersApi = {
   related: (id) => api.get(`/purchase-orders/${id}/related`),
   create: (payload) => api.post('/purchase-orders', payload),
   update: (id, payload) => api.patch(`/purchase-orders/${id}`, payload),
+  updateStatus: (id, status) => api.patch(`/purchase-orders/${id}/status`, { status }),
 };
 
 export const deliveriesApi = {
